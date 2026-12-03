@@ -85,9 +85,6 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 
-[build-dependencies]
-shaderc = "=0.8.3"
-
 # winit 0.30 leaves Android mouse events unimplemented ("TODO mouse events").
 # Patch the vendored copy to map SOURCE_MOUSE motion events to MouseInput,
 # CursorMoved and MouseWheel so physical mice work on Android.
