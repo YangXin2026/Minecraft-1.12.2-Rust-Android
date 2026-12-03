@@ -76,18 +76,22 @@ jobs:
       # shaderc is a host build-dependency of the main crate (build.rs compiles
       # GLSL on non-Android hosts), so it builds even when cross-compiling for
       # Android. Its vendored spirv-tools still declares cmake_minimum_required
-      # < 3.5, which CMake 4 refuses. Prefer a system shaderc (no cmake at all),
-      # and pin CMake 3.31 as the fallback.
+      # < 3.5, which CMake 4 refuses -- hence the pinned CMake 3.31.
+      #
+      # Do NOT install libshaderc-dev: pkg-config then points shaderc-sys at the
+      # static libshaderc.a, which leaves glslang/spirv-tools symbols undefined
+      # at link time. Letting it vendor-build the whole stack is the working path.
       - name: Pin CMake 3.31 for shaderc-sys
         run: |
           sudo apt-get update -qq || true
-          sudo apt-get install -y -qq libshaderc-dev pkg-config ninja-build || true
+          sudo apt-get install -y -qq ninja-build pkg-config || true
+          sudo apt-get remove -y -qq libshaderc-dev || true
           ver=3.31.6
           url="https://github.com/Kitware/CMake/releases/download/v$ver/cmake-$ver-linux-x86_64.tar.gz"
           curl -fsSL -o /tmp/cmake.tar.gz "$url"
           tar -xzf /tmp/cmake.tar.gz -C /tmp
           echo "/tmp/cmake-$ver-linux-x86_64/bin" >> "$GITHUB_PATH"
-          echo "system shaderc: $(pkg-config --modversion shaderc 2>/dev/null || echo 'not found -> cmake fallback')"
+          echo "system shaderc: $(pkg-config --modversion shaderc 2>/dev/null || echo 'absent (good: vendored build)')"
           /tmp/cmake-$ver-linux-x86_64/bin/cmake --version | head -1
           command -v ninja || echo "warn: ninja not installed"
 
