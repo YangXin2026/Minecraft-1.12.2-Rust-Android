@@ -73,15 +73,9 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      # shaderc is a host build-dependency of the main crate (build.rs compiles
-      # GLSL on non-Android hosts), so it builds even when cross-compiling for
-      # Android. Its vendored spirv-tools still declares cmake_minimum_required
-      # < 3.5, which CMake 4 refuses -- hence the pinned CMake 3.31.
-      #
-      # Do NOT install libshaderc-dev: pkg-config then points shaderc-sys at the
-      # static libshaderc.a, which leaves glslang/spirv-tools symbols undefined
-      # at link time. Letting it vendor-build the whole stack is the working path.
-      - name: Pin CMake 3.31 for shaderc-sys
+      # oboe-sys (pulled in by cpal on Android) drives its own CMake build and
+      # targets an older cmake_minimum_required, which CMake 4 rejects. Pin 3.31.
+      - name: Pin CMake 3.31
         run: |
           sudo apt-get update -qq || true
           sudo apt-get install -y -qq ninja-build pkg-config || true
@@ -91,7 +85,6 @@ jobs:
           curl -fsSL -o /tmp/cmake.tar.gz "$url"
           tar -xzf /tmp/cmake.tar.gz -C /tmp
           echo "/tmp/cmake-$ver-linux-x86_64/bin" >> "$GITHUB_PATH"
-          echo "system shaderc: $(pkg-config --modversion shaderc 2>/dev/null || echo 'absent (good: vendored build)')"
           /tmp/cmake-$ver-linux-x86_64/bin/cmake --version | head -1
           command -v ninja || echo "warn: ninja not installed"
 
