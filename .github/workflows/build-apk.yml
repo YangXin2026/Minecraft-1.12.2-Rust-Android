@@ -7,14 +7,18 @@ on:
     paths:
       - ".github/workflows/build-apk.yml"
       - "tools/fetch_vanilla_assets.py"
+      - "tools/build_apk_linux.py"
 
 permissions:
   contents: read
 
 jobs:
   apk:
-    runs-on: windows-latest
-    timeout-minutes: 120
+    # Linux runner: no MSVC. Building shaderc/spirv-tools from source on Windows
+    # dies with "fatal error C1083: Cannot open compiler generated file: ''",
+    # a long-standing MSVC+CMake issue. GCC builds the same code fine.
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
 
     steps:
       - name: Checkout
@@ -26,6 +30,17 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK, build-tools and platform
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "ndk;27.0.12077973" "build-tools;34.0.0" "platforms;android-34"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          ls "$ANDROID_SDK_ROOT/build-tools" "$ANDROID_SDK_ROOT/platforms"
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -34,58 +49,28 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Locate Android SDK and NDK
-        shell: pwsh
-        run: |
-          $sdk = $env:ANDROID_HOME
-          if (-not $sdk) {
-            $sdk = Join-Path $env:LOCALAPPDATA "Android\Sdk"
-            "ANDROID_HOME=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          }
-          if (-not (Test-Path $sdk)) { throw "Android SDK not found at $sdk" }
-          Write-Host "SDK: $sdk"
-          Get-ChildItem (Join-Path $sdk "build-tools") -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
-          Get-ChildItem (Join-Path $sdk "platforms") -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
-          $ndkRoot = Join-Path $sdk "ndk"
-          if (-not (Test-Path $ndkRoot) -or -not (Get-ChildItem $ndkRoot -ErrorAction SilentlyContinue)) {
-            $sdkmanager = Join-Path $sdk "cmdline-tools\latest\bin\sdkmanager.bat"
-            & $sdkmanager "ndk;27.0.12077973"
-          }
-          $ndk = (Get-ChildItem $ndkRoot | Sort-Object Name | Select-Object -Last 1).FullName
-          Write-Host "NDK: $ndk"
-          "ANDROID_NDK_HOME=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "ANDROID_NDK_ROOT=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Pin CMake 3.31 (CMake 4 rejects shaderc-sys' pre-3.5 minimum)
-        shell: pwsh
+      # The repo already ships src/vulkan/shaders/spv/*.spv, so the host
+      # precompiler (which pulls in shaderc) is not needed. Verify instead.
+      - name: Verify precompiled SPIR-V
         run: |
-          $ver = "3.31.6"
-          $url = "https://github.com/Kitware/CMake/releases/download/v$ver/cmake-$ver-windows-x86_64.zip"
-          $zip = Join-Path $env:RUNNER_TEMP "cmake.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-          $dest = Join-Path $env:RUNNER_TEMP "cmake"
-          Expand-Archive -Path $zip -DestinationPath $dest -Force
-          $bin = Join-Path $dest "cmake-$ver-windows-x86_64\bin"
-          if (-not (Test-Path (Join-Path $bin "cmake.exe"))) { throw "cmake.exe missing in $bin" }
-          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          & (Join-Path $bin "cmake.exe") --version
-
-      - name: Precompile SPIR-V shaders
-        env:
-          CMAKE_ARGS: "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
-        run: cargo run --manifest-path tools/spv-precompiler/Cargo.toml --release
+          missing=0
+          for f in world.vert world.frag gui.vert gui.frag panorama.vert panorama.frag panorama_blur.frag; do
+            if [ ! -s "src/vulkan/shaders/spv/$f.spv" ]; then echo "missing $f.spv"; missing=1; fi
+          done
+          [ "$missing" = "0" ] || { echo "precompiled shaders missing; run tools/spv-precompiler locally"; exit 1; }
+          ls -l src/vulkan/shaders/spv | tail -n +2
 
       - name: Fetch vanilla 1.12.2 assets from Mojang CDN
-        run: python tools/fetch_vanilla_assets.py --out runtime/assets --version 1.12.2
+        run: python3 tools/fetch_vanilla_assets.py --out runtime/assets --version 1.12.2
 
       - name: Build arm64 cdylib
         run: cargo ndk -t arm64-v8a --platform 31 -o target/android build --release --lib
 
       - name: Package APK
-        run: python tools/build_apk.py
+        run: python3 tools/build_apk_linux.py
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
